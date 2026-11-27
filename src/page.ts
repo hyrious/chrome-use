@@ -57,7 +57,74 @@ const CLICKABLE = `function clickable(element) {
   return element.ownerDocument.defaultView.getComputedStyle(element).pointerEvents != 'none'
 }`
 
-const SOURCE = String.raw`(limit) => {
+/** The roles the element table lists, shared by the snapshot and role locators. */
+const ROLE = `const ROLES = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemradio', 'option', 'gridcell', 'combobox', 'textbox', 'searchbox', 'spinbutton']
+  const roleOf = (element) => {
+    const explicit = element.getAttribute('role')
+    if (ROLES.includes(explicit)) return explicit
+    if (element.tagName === 'BUTTON' || element.tagName === 'SUMMARY') return 'button'
+    if (element.tagName === 'A') return 'link'
+    if (element.tagName === 'SELECT') return 'combobox'
+    if (element.tagName === 'TEXTAREA' || element.isContentEditable) return 'textbox'
+    if (element.tagName === 'INPUT') {
+      if (element.type === 'file') return 'file'
+      if (['checkbox', 'radio'].includes(element.type)) return element.type
+      if (['button', 'submit', 'reset', 'image'].includes(element.type)) return 'button'
+      if (element.type === 'search') return 'searchbox'
+      if (element.type === 'number') return 'spinbutton'
+      if (['text', 'email', 'url', 'tel', 'password'].includes(element.type)) return 'textbox'
+    }
+    return null
+  }`
+
+/** The accessible name, the same words the element table shows. */
+const NAME = String.raw`const nameOf = (element, seen) => {
+    if (!element || seen.has(element)) return ''
+    seen.add(element)
+    const referenced = (element.getAttribute('aria-labelledby') || '').split(/\s+/)
+      .map((id) => nameOf(element.ownerDocument.getElementById(id), seen)).filter(Boolean).join(' ')
+    return referenced || element.getAttribute('aria-label') ||
+      [...(element.labels || [])].map((label) => nameOf(label, seen)).filter(Boolean).join(' ') ||
+      (['button', 'submit', 'reset'].includes(element.type) ? element.value : '') ||
+      element.getAttribute('alt') ||
+      (element.tagName === 'INPUT' ? '' : [...element.childNodes].map((node) => node.nodeType === 3
+        ? node.textContent
+        : node.nodeType === 1 && node.getAttribute('aria-hidden') !== 'true' ? nameOf(node, seen) : '').join(' ').trim()) ||
+      element.getAttribute('title') || element.getAttribute('placeholder') || ''
+  }`
+
+/**
+ * Matching for `text=`, `loc=...` and `xpath=` targets. A node inside another
+ * matching node is the same target seen twice, so only the deepest one counts.
+ */
+const FIND = String.raw`${ROLE}
+  ${NAME}
+  const matches = (predicate) => {
+    const hits = []
+    for (const node of document.body ? document.body.querySelectorAll('*') : []) {
+      if (!predicate(node)) continue
+      if (!node.checkVisibility({ checkVisibilityCSS: true })) continue
+      if (node.closest('[aria-hidden="true"],[inert]')) continue
+      hits.push(node)
+    }
+    return hits.filter((node) => !hits.some((other) => other !== node && node.contains(other)))
+  }
+  const textOf = (node) => {
+    const text = node.innerText == null ? node.textContent : node.innerText
+    return String(text || '').replace(/\s+/g, ' ').trim()
+  }
+  // Text matches a region, and the region that reacts is usually one of them.
+  const only = (hits) => {
+    if (hits.length === 0) return { reason: 'gone' }
+    if (hits.length > 1) {
+      const controls = hits.filter((node) => roleOf(node) !== null)
+      if (controls.length === 1) return { element: controls[0] }
+      return { reason: 'ambiguous' }
+    }
+    return { element: hits[0] }
+  }`
+
+const SOURCE = String.raw`(limit, withLocators) => {
   if (!document.body) return null
   const cache = window.__chromeUse || (window.__chromeUse = { ids: new WeakMap(), nodes: new Map(), next: 1, token: Math.random().toString(36).slice(2, 7) })
   const identity = (element) => {
@@ -68,7 +135,7 @@ const SOURCE = String.raw`(limit) => {
   }
   for (const [id, element] of cache.nodes) if (!element.isConnected) cache.nodes.delete(id)
 
-  const ROLES = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemradio', 'option', 'gridcell', 'combobox', 'textbox', 'searchbox', 'spinbutton']
+  ${ROLE}
   // What a pointer cursor is not allowed to duplicate: the real control wins.
   const CONTROL = 'button,a[href],input,select,textarea,summary,[role="button"],[role="link"],[role="menuitem"],[role="option"],[role="tab"],[contenteditable="true"]'
   // Cheaper than matching a selector against every node on a large page.
@@ -97,44 +164,13 @@ const SOURCE = String.raw`(limit) => {
   ${POINT}
   ${CLICKABLE}
 
-  const nameOf = (element, seen) => {
-    if (!element || seen.has(element)) return ''
-    seen.add(element)
-    const referenced = (element.getAttribute('aria-labelledby') || '').split(/\s+/)
-      .map((id) => nameOf(element.ownerDocument.getElementById(id), seen)).filter(Boolean).join(' ')
-    return referenced || element.getAttribute('aria-label') ||
-      [...(element.labels || [])].map((label) => nameOf(label, seen)).filter(Boolean).join(' ') ||
-      (['button', 'submit', 'reset'].includes(element.type) ? element.value : '') ||
-      element.getAttribute('alt') ||
-      (element.tagName === 'INPUT' ? '' : [...element.childNodes].map((node) => node.nodeType === 3
-        ? node.textContent
-        : node.nodeType === 1 && node.getAttribute('aria-hidden') !== 'true' ? nameOf(node, seen) : '').join(' ').trim()) ||
-      element.getAttribute('title') || element.getAttribute('placeholder') || ''
-  }
+  ${NAME}
 
   const contextOf = (element, label) => {
     const block = element.closest('article,li,tr,section,dd,div')
     if (!block) return ''
     const text = (block.innerText || '').replace(/\s+/g, ' ').trim()
     return text.length > label.length && text.length > 20 ? text.slice(0, 80) : ''
-  }
-
-  const roleOf = (element) => {
-    const explicit = element.getAttribute('role')
-    if (ROLES.includes(explicit)) return explicit
-    if (element.tagName === 'BUTTON' || element.tagName === 'SUMMARY') return 'button'
-    if (element.tagName === 'A') return 'link'
-    if (element.tagName === 'SELECT') return 'combobox'
-    if (element.tagName === 'TEXTAREA' || element.isContentEditable) return 'textbox'
-    if (element.tagName === 'INPUT') {
-      if (element.type === 'file') return 'file'
-      if (['checkbox', 'radio'].includes(element.type)) return element.type
-      if (['button', 'submit', 'reset', 'image'].includes(element.type)) return 'button'
-      if (element.type === 'search') return 'searchbox'
-      if (element.type === 'number') return 'spinbutton'
-      if (['text', 'email', 'url', 'tel', 'password'].includes(element.type)) return 'textbox'
-    }
-    return null
   }
 
   // Open shadow roots and same document frames are walked in place, so the
@@ -322,6 +358,24 @@ const SOURCE = String.raw`(limit) => {
     add(element, 'file', 'upload', label, { value: '', hidden: true })
   }
 
+  if (withLocators) {
+    const counts = new Map()
+    for (const entry of elements) {
+      const key = entry.role + '\u0000' + entry.label
+      counts.set(key, (counts.get(key) || 0) + 1)
+    }
+    for (const entry of elements) {
+      // A label with a quote or a newline cannot be carried in a locator, a
+      // select entry is named after its options, and a pointer region has no
+      // role to find it by again. Those keep working through their ref.
+      if (!entry.label || entry.label.length > 80) continue
+      if (/["\\\n\r]/.test(entry.label)) continue
+      if (entry.role === 'clickable' || entry.label.includes(' → ')) continue
+      if (counts.get(entry.role + '\u0000' + entry.label) !== 1) continue
+      entry.loc = 'role:' + entry.role + '[name="' + entry.label + '"]'
+    }
+  }
+
   return {
     url: location.href,
     title: document.title,
@@ -342,28 +396,96 @@ interface ElementRef {
   id: number
 }
 
-/** A ref from a snapshot, or a CSS selector for a node the snapshot never listed. */
-export type Target = { ref: string } | { selector: string }
+/** A ref from a snapshot, a CSS selector, or a locator that survives a new document. */
+export type Target =
+  | { ref: string }
+  | { selector: string }
+  | { text: string; exact: boolean }
+  | { role: string; name?: string; substring?: boolean }
+  | { href: string }
+  | { xpath: string }
 
 const REF = /^e\d+-[a-z0-9]+$/
 
+function unquote(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed.length < 2 || !trimmed.startsWith('"') || !trimmed.endsWith('"')) return trimmed
+  return trimmed.slice(1, -1).replaceAll(/\\(.)/g, '$1')
+}
+
+/** The forms an error can list when a target is missing or unreadable. */
+const TARGET_FORMS =
+  'a ref, a CSS selector, text=..., loc=css:..., loc=role:...[name="..."], loc=href:..., or xpath=...'
+
 /**
- * A ref is `e<node id>-<document token>`; anything else is read as a CSS selector.
- * Selectors exist for what the element table leaves out, such as a file input a
- * styled button opens, or a div that only carries a click handler.
+ * A ref is `e<node id>-<document token>`; a bare CSS selector is what the table
+ * leaves out. The prefixed forms look an element up again after the ref is
+ * stale, at the cost of a page-wide search and a uniqueness rule.
  */
 export function parseTarget(target: string): Target {
   const wanted = target.trim()
-  if (!wanted) fail('NOT_INTERACTABLE', 'An element ref or a CSS selector is required')
+  if (!wanted) fail('NOT_INTERACTABLE', `A target is required: ${TARGET_FORMS}`)
   if (REF.test(wanted)) return { ref: wanted }
   // A typo in a ref should say so instead of turning into a failed selector lookup.
   if (/^e\d/.test(wanted)) fail('STALE', `Malformed element ref ${wanted}; take a new snapshot`)
+  if (wanted.startsWith('text=')) {
+    const raw = wanted.slice(5)
+    const exact = raw.length > 1 && raw.startsWith('"') && raw.endsWith('"')
+    const text = (exact ? unquote(raw) : raw).replaceAll(/\s+/g, ' ').trim()
+    if (!text) fail('NOT_INTERACTABLE', 'text= needs a string to look for')
+    return { text, exact }
+  }
+  if (wanted.startsWith('xpath=')) {
+    const xpath = wanted.slice(6).trim()
+    if (!xpath) fail('NOT_INTERACTABLE', 'xpath= needs an expression')
+    return { xpath }
+  }
+  if (wanted.startsWith('loc=')) return parseLocator(wanted.slice(4))
   return { selector: wanted }
 }
 
+function parseLocator(body: string): Target {
+  if (body.startsWith('css:')) {
+    const selector = body.slice(4).trim()
+    if (!selector) fail('NOT_INTERACTABLE', 'loc=css: needs a selector')
+    return { selector }
+  }
+  if (body.startsWith('href:')) {
+    const href = unquote(body.slice(5))
+    if (!href) fail('NOT_INTERACTABLE', 'loc=href: needs a URL fragment')
+    return { href }
+  }
+  if (body.startsWith('role:')) {
+    const match = /^role:([a-z]+)(?:\[name(\*?)=(.*)\])?$/i.exec(body)
+    if (!match)
+      fail(
+        'NOT_INTERACTABLE',
+        `Cannot read ${JSON.stringify(body)}; expected loc=role:<role>, optionally with [name="..."] or [name*="..."]`,
+      )
+    const [, role, star, raw] = match
+    const name = raw === undefined ? undefined : unquote(raw)
+    return { role: role.toLowerCase(), ...(name === undefined ? {} : { name, substring: star === '*' }) }
+  }
+  fail('NOT_INTERACTABLE', `Cannot read loc=${body}; expected css:, role: or href:`)
+}
+
+/** How a target is named in an error message. */
+export function targetName(target: Target): string {
+  if ('ref' in target) return target.ref
+  if ('selector' in target) return target.selector
+  if ('text' in target) return target.exact ? `text=${JSON.stringify(target.text)}` : `text=${target.text}`
+  if ('role' in target) {
+    const star = target.substring ? '*' : ''
+    const name = target.name === undefined ? '' : `[name${star}=${JSON.stringify(target.name)}]`
+    return `loc=role:${target.role}${name}`
+  }
+  if ('href' in target) return `loc=href:${target.href}`
+  return `xpath=${target.xpath}`
+}
+
 /** The expression that reads the live nodes the action helpers resolve later. */
-export function snapshotExpression(limit: number): string {
-  return `(${SOURCE})(${limit})`
+export function snapshotExpression(limit: number, locators = false): string {
+  return `(${SOURCE})(${limit}, ${locators})`
 }
 
 /** Refs are `e<node id>-<document token>`, so a ref from an older document never resolves. */
@@ -380,18 +502,65 @@ function locate(target: Target): string {
     try { element = document.querySelector(${JSON.stringify(target.selector)}) } catch (error) { return { reason: 'bad-selector' } }
     if (!element || !element.isConnected) return { reason: 'gone' }`
   }
-  const { token, id } = splitRef(target.ref)
-  return `const cache = window.__chromeUse
+  if ('ref' in target) {
+    const { token, id } = splitRef(target.ref)
+    return `const cache = window.__chromeUse
     if (!cache || cache.token !== ${JSON.stringify(token)}) return { reason: 'gone' }
     const element = cache.nodes.get(${id})
     if (!element || !element.isConnected) return { reason: 'gone' }`
+  }
+  if ('xpath' in target) {
+    return `let element = null
+    try {
+      const found = document.evaluate(${JSON.stringify(target.xpath)}, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null)
+      if (found.snapshotLength > 1) return { reason: 'ambiguous' }
+      element = found.snapshotItem(0)
+    } catch (error) { return { reason: 'bad-selector' } }
+    if (!element || !element.isConnected) return { reason: 'gone' }`
+  }
+  if ('text' in target) {
+    const exact = target.exact
+    return `${FIND}
+    const wanted = ${JSON.stringify(target.text)}
+    const found = only(matches((node) => {
+      const text = textOf(node)
+      return ${exact ? 'text === wanted' : 'text.toLowerCase().includes(wanted.toLowerCase())'}
+    }))
+    if (found.reason) return found
+    const element = found.element`
+  }
+  if ('role' in target) {
+    const name = target.name === undefined ? 'null' : JSON.stringify(target.name)
+    const substring = target.substring === true
+    return `${FIND}
+    const role = ${JSON.stringify(target.role)}
+    const wanted = ${name}
+    const found = only(matches((node) => {
+      if (roleOf(node) !== role) return false
+      if (wanted === null) return true
+      const label = nameOf(node, new Set()).replace(/\\s+/g, ' ').trim()
+      return ${substring ? 'label.toLowerCase().includes(wanted.toLowerCase())' : 'label === wanted'}
+    }))
+    if (found.reason) return found
+    const element = found.element`
+  }
+  const wanted = JSON.stringify(target.href.toLowerCase())
+  return `${FIND}
+    const found = only(matches((node) => node.tagName === 'A' && String(node.href || '').toLowerCase().includes(${wanted})))
+    if (found.reason) return found
+    const element = found.element`
 }
 
 /** Evaluates to the live node behind a target, which is what the DOM domain wants. */
 export function nodeExpression(target: Target): string {
   return `(() => {
-    ${locate(target)}
-    return element
+    const outcome = (() => {
+      ${locate(target)}
+      return { element: element }
+    })()
+    // A failed lookup must not hand an object to the DOM domain as if it were a node.
+    if (outcome.reason) throw new Error('chrome-use: ' + outcome.reason)
+    return outcome.element
   })()`
 }
 
@@ -436,6 +605,18 @@ export function resolveExpression(target: Target): string {
     }
     if (!point) return { reason: pointOf(element) ? 'covered' : 'outside' }
     return point
+  })()`
+}
+
+/** Whether the pointer currently rests on the target, for a hover that reports itself. */
+export function hoverStateExpression(target: Target): string {
+  return `(() => {
+    const found = (() => {
+      ${locate(target)}
+      return { element: element }
+    })()
+    if (found.reason) return found
+    return { hovered: found.element.matches(':hover') }
   })()`
 }
 
@@ -520,9 +701,9 @@ export function selectExpression(target: Target, value: string): string {
     if (element.tagName !== 'SELECT') return { reason: 'not-select' }
     const fold = (text) => text.replace(/\\s+/g, ' ').trim().toLowerCase()
     const options = [...element.options].filter((option) => !option.disabled)
-    const matches = (option) => fold(option.value) === fold(${wanted}) || fold(option.label) === fold(${wanted})
+    const sameOption = (option) => fold(option.value) === fold(${wanted}) || fold(option.label) === fold(${wanted})
     const starts = options.filter((option) => fold(option.label).startsWith(fold(${wanted})))
-    const option = options.find(matches) || (starts.length === 1 ? starts[0] : undefined)
+    const option = options.find(sameOption) || (starts.length === 1 ? starts[0] : undefined)
     if (!option) {
       return {
         reason: starts.length > 1 ? 'ambiguous-option' : 'no-option',

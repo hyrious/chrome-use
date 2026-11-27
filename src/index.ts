@@ -26,7 +26,7 @@ export type {
   SystemOneRequest,
   Viewport,
 } from './decide.ts'
-export type { ErrorCode } from './errors.ts'
+export type { ErrorCode, ErrorInfo } from './errors.ts'
 export type {
   ConnectOptions,
   IdleOptions,
@@ -37,7 +37,15 @@ export type {
   TabInfo,
   WaitOptions,
 } from './session.ts'
-export type { Outcome, ScrollState, Snapshot, SnapshotAction, SnapshotElement, SnapshotResult } from './snapshot.ts'
+export type {
+  Outcome,
+  ScrollState,
+  Snapshot,
+  SnapshotAction,
+  SnapshotElement,
+  SnapshotPopup,
+  SnapshotResult,
+} from './snapshot.ts'
 export type { AppState } from './state.ts'
 
 export { collectActions } from './actions.ts'

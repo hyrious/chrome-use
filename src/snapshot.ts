@@ -11,6 +11,8 @@ export interface SnapshotElement {
   expanded?: string
   /** A file input a styled upload box hides; its ref still takes an upload. */
   hidden?: boolean
+  /** A locator that finds this element again, when snap asked for locators. */
+  loc?: string
 }
 
 export interface SnapshotAction {
@@ -24,6 +26,15 @@ export interface SnapshotAction {
 export interface ScrollState {
   y: number
   height: number
+}
+
+/** A tab the page opened while the last action ran. */
+export interface SnapshotPopup {
+  id: string
+  url: string
+  title: string
+  /** The tab that opened it, when Chrome reports one. */
+  opener?: string
 }
 
 /** What a single action did to the page, so a caller never has to infer it from a snapshot. */
@@ -56,6 +67,8 @@ export interface Snapshot {
   dialogs: number
   /** What a coordinate click landed on, when that is how the snapshot was taken. */
   hit?: string
-  /** The last native dialog this session accepted, as `type "message"`. */
+  /** The last native dialog this session saw, as `type "message"`. */
   dialog?: string
+  /** Tabs that appeared since the last snapshot, newest last. */
+  popups?: SnapshotPopup[]
 }

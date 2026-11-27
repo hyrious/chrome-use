@@ -5,9 +5,23 @@ import type { Session, Snapshot } from '../src/index.ts'
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
+import { overflowHint } from '../src/format.ts'
 import { buildRequest, ChromeUseError, collectActions, readDecision, run, validateAnswer } from '../src/index.ts'
+import {
+  filesExpression,
+  hoverStateExpression,
+  nodeExpression,
+  parseTarget,
+  readValueExpression,
+  resolveExpression,
+  selectExpression,
+  snapshotExpression,
+  targetName,
+  textCheckExpression,
+} from '../src/page.ts'
 
 interface Answer {
   choice: string
@@ -283,4 +297,112 @@ test('CLI uses provider keys and default URLs, with CHROME_USE keys as fallback'
   assert.equal(result.status, 1)
   assert.match(result.stderr, /Missing model configuration: --jev-api-key/)
   assert.doesNotMatch(result.stderr, /--jev-base-url/)
+})
+
+test('parseTarget reads every documented target form', () => {
+  assert.deepEqual(parseTarget('e12-9fk'), { ref: 'e12-9fk' })
+  assert.deepEqual(parseTarget('button.add'), { selector: 'button.add' })
+  assert.deepEqual(parseTarget('text=Save changes'), { text: 'Save changes', exact: false })
+  assert.deepEqual(parseTarget('text="Save  changes"'), { text: 'Save changes', exact: true })
+  assert.deepEqual(parseTarget('loc=css:#account > h2'), { selector: '#account > h2' })
+  assert.deepEqual(parseTarget('loc=role:button[name="Save"]'), { role: 'button', name: 'Save', substring: false })
+  assert.deepEqual(parseTarget('loc=role:checkbox[name*="通知"]'), { role: 'checkbox', name: '通知', substring: true })
+  assert.deepEqual(parseTarget('loc=href:/orders/'), { href: '/orders/' })
+  assert.deepEqual(parseTarget('xpath=//button[@id="go"]'), { xpath: '//button[@id="go"]' })
+})
+
+test('parseTarget rejects the forms it cannot find an element by', () => {
+  for (const target of [
+    '',
+    'text=',
+    'xpath=',
+    'loc=css:',
+    'loc=href:',
+    'loc=role:',
+    'loc=role:button[name]',
+    'loc=nope:x',
+  ]) {
+    assert.throws(() => parseTarget(target), ChromeUseError, target)
+  }
+  // A damaged ref is reported as a stale ref, not as a selector.
+  const error = (() => {
+    try {
+      parseTarget('e12')
+    } catch (error) {
+      return error as ChromeUseError
+    }
+  })()
+  assert.equal(error?.code, 'STALE')
+  assert.equal(error?.retryable, false)
+})
+
+test('targetName describes a target for an error message', () => {
+  for (const target of [
+    'e12-9fk',
+    'button.add',
+    'text=Save changes',
+    'text="Save"',
+    'loc=role:button[name="Save"]',
+    'loc=role:checkbox[name*="通知"]',
+    'loc=href:/orders/',
+    'xpath=//a',
+  ]) {
+    const name = targetName(parseTarget(target))
+    assert.ok(name.length > 0, target)
+    assert.doesNotMatch(name, /undefined|null/, target)
+  }
+})
+
+test('every generated page expression parses', () => {
+  const targets = [
+    'e12-9fk',
+    'button.add',
+    'text=Save',
+    'text="Save"',
+    'loc=role:button[name="Save"]',
+    'loc=href:/a',
+    'xpath=//a',
+  ]
+  for (const target of targets) {
+    const wanted = parseTarget(target)
+    const expressions = [
+      nodeExpression(wanted),
+      resolveExpression(wanted),
+      textCheckExpression(wanted, 'hello'),
+      readValueExpression(wanted),
+      filesExpression(wanted),
+      hoverStateExpression(wanted),
+      selectExpression(wanted, 'value'),
+    ]
+    for (const expression of expressions) {
+      assert.doesNotThrow(() => new Function(`return ${expression}`), `${target}: ${expression.slice(0, 60)}`)
+    }
+  }
+  for (const locators of [false, true]) {
+    assert.doesNotThrow(() => new Function(`return ${snapshotExpression(10, locators)}`))
+  }
+})
+
+test('overflowHint speaks only when the element table cannot see everything', () => {
+  const base = snapshot()
+  const fits = { ...base, scroll: { y: 0, height: base.h } }
+  assert.equal(overflowHint(fits), '')
+  assert.match(overflowHint({ ...base, scroll: { y: 0, height: 2000 } }), /more content below the viewport/)
+  assert.match(overflowHint({ ...base, scroll: { y: 900, height: 4000 } }), /above and below/)
+  assert.match(overflowHint({ ...base, scroll: { y: 3000, height: 3800 } }), /more content above the viewport/)
+})
+
+test('skill prints the path, and --print prints the guide', () => {
+  const path = spawnSync(process.execPath, ['src/cli.ts', 'skill'], { encoding: 'utf8' })
+  assert.equal(path.status, 0, path.stderr)
+  const file = path.stdout.trim()
+  // A wrapper that runs `chrome-use skill` and opens its stdout reads a filename,
+  // so the text must stay behind a flag.
+  assert.match(file, /skills[/\\]chrome-use[/\\]SKILL\.md$/)
+  assert.doesNotMatch(path.stdout, /usage guide/)
+
+  const text = spawnSync(process.execPath, ['src/cli.ts', 'skill', '--print'], { encoding: 'utf8' })
+  assert.equal(text.status, 0, text.stderr)
+  assert.match(text.stdout, /^\[chrome-use:skill\] usage guide v/)
+  assert.ok(text.stdout.includes(readFileSync(file, 'utf8').trim().slice(0, 60)))
 })

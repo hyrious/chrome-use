@@ -45,10 +45,37 @@ chrome-use upload e21-b2m ./receipts/hotel.pdf
 chrome-use upload e21-b2m ./receipts/hotel.pdf ./receipts/train.pdf
 chrome-use snap --tab 0  # count from 0, can also use an ID returned by status
 chrome-use snap --limit 500 --json
+chrome-use snap --locators  # each element also gets a loc=role:...[name=...] to reuse after a reload
 chrome-use open https://news.ycombinator.com/ --tab 1
 chrome-use screenshot ./search-results.png
 chrome-use screenshot ./article.png --full
 chrome-use close --tab 1
+```
+
+A ref is worth one document. When it goes stale, name the element again instead
+of re-reading the page:
+
+```bash
+chrome-use click 'text=Save changes'          # page text, case and whitespace tolerant
+chrome-use click 'text="Save changes"'        # exactly these words
+chrome-use click 'loc=role:button[name="Save"]'
+chrome-use click 'loc=role:checkbox[name*="notify"]'
+chrome-use click 'loc=href:/orders/'
+chrome-use click 'xpath=//button[@id="go"]'
+```
+
+A target that matches more than one element fails with `AMBIGUOUS`; nothing is
+pressed. `snap` ends a scrolling page with `[more content below the viewport: ...]`
+so an unlisted control is not mistaken for a missing one, and a click that opens
+a tab names it in the snapshot that follows.
+
+A native `alert` is accepted for you. A `confirm`, a `prompt` or a
+`beforeunload` waits for an answer, because that answer is the caller's:
+
+```bash
+chrome-use dialog accept            # yes, or an empty prompt answer
+chrome-use dialog accept "Lisbon"   # the text a prompt sees
+chrome-use dialog dismiss
 ```
 
 Run JavaScript in the page, or call a Chrome DevTools Protocol method:
@@ -98,7 +125,8 @@ chrome-use start --chrome "/Applications/Google Chrome.app/Contents/MacOS/Google
 ### SKILL.md
 
 ```bash
-chrome-use skill
+chrome-use skill          # prints the path of the guide this version installed
+chrome-use skill --print  # prints the guide itself
 ```
 
 ### Model configuration

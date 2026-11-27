@@ -25,15 +25,17 @@ const USAGE = `chrome-use: drive the user's own headed Chrome over CDP.
   chrome-use stop [-f|--force]
   chrome-use close [--tab id]
   chrome-use status [--json]
-  chrome-use snap [--tab id] [--json] [--limit 250]
+  chrome-use snap [--tab id] [--json] [--limit 250] [--locators]
   chrome-use open <url> [--tab id] [--json]
-  chrome-use click <ref|selector> [--json]
-  chrome-use hover <ref|selector> [--json]        # for menus that open on hover
+  chrome-use click <target> [--json]
+  chrome-use hover <target> [--json]        # for menus that open on hover
   chrome-use point <x> <y> [--dry-run] [--json]   # a viewport point, for a canvas or an unnamed control
-  chrome-use type <ref|selector> <text> [--json]
-  chrome-use select <ref|selector> <value> [--json]
-  chrome-use upload <ref|selector> <file>...
+  chrome-use type <target> <text> [--json]
+  chrome-use select <target> <value> [--json]
+  chrome-use upload <target> <file>...
   chrome-use press <key>              # Enter, Tab, or a chord like Control+a
+  chrome-use dialog accept [text]     # answer a confirm, prompt or beforeunload
+  chrome-use dialog dismiss
   chrome-use eval '<js>'                 # expression in the page
   chrome-use js [code] [-f|--file path]  # script in node, with cu bound to the session
   chrome-use screenshot [file] [--full] [--json]
@@ -43,12 +45,19 @@ const USAGE = `chrome-use: drive the user's own headed Chrome over CDP.
                       [--jev-base-url url] [--jev-api-key key] [--jev-model typesafe/jev]
                       [--text-base-url url] [--text-api-key key] [--text-model name]
                       [--dry-run] [--json]
-  chrome-use skill
+  chrome-use skill [--print]
 
-Click, hover, type, select and upload take a ref from snap, or a CSS selector for
-what snap leaves out: a file input a styled button opens, a div that only carries
-a click handler, or a form control on a page too long to snapshot in one view.
+Click, hover, type, select and upload take a ref from snap, or a target that
+finds the element again after the ref went stale: a CSS selector, text=...,
+loc=css:..., loc=role:button[name="Save"], loc=href:/orders/, or xpath=...
+A target that matches more than one element fails with AMBIGUOUS instead of
+picking one. Selectors exist for what the table leaves out: a file input a
+styled button opens, a div that only carries a click handler, or a form control
+on a page too long to snapshot in one view.
 type and select read the value back, so a field that reverts fails loudly.
+
+A confirm, a prompt or a beforeunload stays open: answer it with
+dialog accept or dialog dismiss. An alert is accepted the moment it opens.
 
 Every command accepts --tab <id|prefix|index> and the model commands read
 CHROME_USE_JEV_BASE_URL / CHROME_USE_JEV_API_KEY / CHROME_USE_JEV_MODEL and
@@ -182,7 +191,8 @@ async function statusCommand(args: Args): Promise<void> {
 
 /** Commands that act and print the snapshot they return. */
 const SNAPSHOT_ACTIONS: Record<string, (session: Session, args: Args) => Promise<Snapshot>> = {
-  snap: (session, args) => session.snap({ limit: numberFlag(args, ['--limit'], 250) }),
+  snap: (session, args) =>
+    session.snap({ limit: numberFlag(args, ['--limit'], 250), locators: booleanFlag(args, '--locators') }),
   open: (session, args) => session.open(positional(args, 0, 'open needs a url')),
   click: (session, args) => session.click(refOf(args)),
   hover: (session, args) => session.hover(refOf(args)),
@@ -204,6 +214,25 @@ async function pressCommand(args: Args): Promise<void> {
   if (!key) fail('NOT_INTERACTABLE', 'press needs a key')
   const snap = await withSession(args, (session) => session.press(key))
   printSnapshot(snap, booleanFlag(args, '--json'))
+}
+
+async function dialogCommand(args: Args): Promise<void> {
+  const action = args.positionals[0]
+  if (action !== 'accept' && action !== 'dismiss')
+    fail('NOT_INTERACTABLE', 'dialog needs accept or dismiss: chrome-use dialog accept [text]')
+  const text = args.positionals[1]
+  // Attaching is enough: a dialog blocks Page.enable too, so this command must
+  // reach the browser without the usual enable and readiness wait.
+  const session = await Session.connect({ tab: flag(args, '--tab'), port: portOf(args), bare: true })
+  try {
+    if (action === 'accept') await session.acceptDialog(text)
+    else await session.dismissDialog()
+  } finally {
+    session.close()
+  }
+  const answer =
+    action === 'accept' ? `accepted${text === undefined ? '' : ` with ${JSON.stringify(text)}`}` : 'dismissed'
+  console.log(`${answer} the dialog`)
 }
 
 async function evalCommand(args: Args): Promise<void> {
@@ -358,8 +387,20 @@ async function agentCommand(args: Args): Promise<void> {
   })
 }
 
-async function skillCommand(): Promise<void> {
-  console.log(fileURLToPath(new URL('../skills/chrome-use/SKILL.md', import.meta.url)))
+async function skillCommand(args: Args): Promise<void> {
+  const file = fileURLToPath(new URL('../skills/chrome-use/SKILL.md', import.meta.url))
+  // The path is the contract this command has always had; a caller that reads
+  // it opens the guide of the installed version. Print the text only on request,
+  // so a wrapper that treats stdout as a filename keeps working.
+  if (!booleanFlag(args, '--print')) {
+    console.log(file)
+    return
+  }
+  const guide = readFileSync(file, 'utf8')
+  const tag = `[chrome-use:skill] usage guide v${version()}`
+  process.stdout.write(`${tag}\n`)
+  process.stdout.write(guide.endsWith('\n') ? guide : `${guide}\n`)
+  process.stdout.write(`[chrome-use:skill] end of guide v${version()}\n`)
 }
 
 const COMMANDS: Record<string, Command> = {
@@ -370,6 +411,7 @@ const COMMANDS: Record<string, Command> = {
   ...Object.fromEntries(Object.keys(SNAPSHOT_ACTIONS).map((name) => [name, snapshotCommand(name)])),
   press: pressCommand,
   point: pointCommand,
+  dialog: dialogCommand,
   eval: evalCommand,
   js: jsCommand,
   screenshot: screenshotCommand,
@@ -398,7 +440,26 @@ async function main(argv: string[]): Promise<void> {
 
 main(process.argv.slice(2)).catch((error) => {
   if (error instanceof ChromeUseError) {
-    console.error(`chrome-use: ${error.code}: ${error.message}`)
+    // The machine-readable form carries what the plain line does not: whether
+    // running the same command again can work, and which command to try instead.
+    if (process.argv.includes('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            error: {
+              code: error.code,
+              message: error.message,
+              retryable: error.retryable,
+              ...(error.hint ? { hint: error.hint } : {}),
+            },
+          },
+          null,
+          2,
+        ),
+      )
+    } else {
+      console.error(`chrome-use: ${error.code}: ${error.message}`)
+    }
     process.exit(1)
   }
   console.error(`chrome-use: ${messageOf(error)}`)

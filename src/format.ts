@@ -41,6 +41,22 @@ function describeOutcome(outcome: NonNullable<SnapshotResult['outcome']>): strin
   return outcome.kind === 'changed' ? 'page changed' : 'no change'
 }
 
+/**
+ * Says how much of the document the element table cannot show. The table only
+ * covers the viewport, so a page tall enough to scroll needs this line to tell
+ * an agent whether "not listed" means "absent" or "below the fold".
+ */
+export function overflowHint(snap: SnapshotResult): string {
+  const y = Math.round(snap.scroll.y)
+  const viewport = Math.round(snap.h)
+  const page = Math.round(snap.scroll.height)
+  const above = y > 1
+  const below = page - (y + viewport) > 1
+  if (!above && !below) return ''
+  const where = above && below ? 'above and below' : above ? 'above' : 'below'
+  return `[more content ${where} the viewport: scroll y=${y}, viewport ${viewport} / page ${page}; scroll first, or screenshot --full for the whole page]`
+}
+
 /** Prints the outcome, then the page text and the element table a reader acts on. */
 export function printSnapshot(snap: SnapshotResult, asJson: boolean): void {
   if (asJson) {
@@ -58,13 +74,21 @@ export function printSnapshot(snap: SnapshotResult, asJson: boolean): void {
       .map((state, i) => (state && state !== 'false' ? `  ${['checked', 'selected', 'expanded'][i]}=${state}` : ''))
       .join('')
     const hidden = element.hidden ? '  hidden' : ''
+    const loc = element.loc ? `  loc=${element.loc}` : ''
     const label = JSON.stringify(element.label)
-    return `${element.ref.padEnd(width)}  ${element.role.padEnd(11)}  ${label}  ${operations}${value}${states}${hidden}`
+    return `${element.ref.padEnd(width)}  ${element.role.padEnd(11)}  ${label}  ${operations}${value}${states}${hidden}${loc}`
   })
   for (const line of truncateElements(lines, PRINT_BUDGET)) console.log(line)
+  const hint = overflowHint(snap)
+  if (hint) console.log(`\n${hint}`)
   if (snap.hiddenFrames)
     console.log(`\n${snap.hiddenFrames} frame(s) from another origin not readable; the loop cannot act inside them`)
   if (snap.truncated) console.log(`\n${snap.truncated} more element(s) not listed; scroll or narrow the page`)
+  for (const popup of snap.popups ?? []) {
+    const from = popup.opener ? ` from ${popup.opener.slice(0, 8)}` : ''
+    const id = popup.id.slice(0, 8)
+    console.log(`\n[new tab ${id}${from}: ${popup.url || 'about:blank'} — continue with --tab ${id}]`)
+  }
   if (snap.dialogs)
-    console.log(`\naccepted ${snap.dialogs} dialog(s)${snap.dialog ? `, the last one: ${snap.dialog}` : ''}`)
+    console.log(`\n${snap.dialogs} dialog(s) seen${snap.dialog ? `, the last one: ${snap.dialog}` : ''}`)
 }

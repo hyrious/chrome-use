@@ -12,6 +12,8 @@ const BOOLEAN: ReadonlySet<string> = new Set([
   '--dry-run',
   '--force',
   '-f',
+  '--locators',
+  '--print',
   '--help',
   '-h',
   '--version',

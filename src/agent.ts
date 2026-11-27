@@ -211,7 +211,7 @@ async function advance({ session, decision, text, files, limit, previousUrl }: A
     const before = new Set((await session.tabs()).map((tab) => tab.id))
     const next = files ? await session.upload(action.ref, files) : await session.act(action, text)
     // A target=_blank link leaves the current page alone, so the tab it opens is followed.
-    const opened = (await session.tabs()).filter((tab) => !before.has(tab.id))
+    const opened: { id: string }[] = next.popups?.length ? next.popups.map((popup) => ({ id: popup.id })) : []
     if (!opened.length && next.url === previousUrl) opened.push(...(await pollNewTabs(session, before)))
     if (opened.length === 1) {
       await session.use(opened[0].id)
@@ -356,7 +356,16 @@ export async function run(session: Session, options: RunOptions): Promise<RunRes
       text = value
     }
 
-    const next = await advance({ session, decision, text, files, limit, previousUrl: state.snap.url })
+    let next: Advanced
+    try {
+      next = await advance({ session, decision, text, files, limit, previousUrl: state.snap.url })
+    } catch (error) {
+      // A question the page asks is the caller's to answer, not a step to retry.
+      if (error instanceof ChromeUseError && error.code === 'DIALOG_PENDING') {
+        return result('blocked', state, state.snap.url, { hint: error.message })
+      }
+      throw error
+    }
     const nextKey = fingerprint(next.snap)
     const record = historyEntry(decision, text, next.snap, next.outcome === null || next.outcome.kind !== 'none')
     if (files) record.text = files.join(', ')
